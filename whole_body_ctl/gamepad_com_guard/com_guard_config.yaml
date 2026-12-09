@@ -1,0 +1,54 @@
+# ============================================================
+# 质心保护（CoM Guard）配置 —— 珞石 F1
+# ============================================================
+# 质心来源：iNex 驱动原生整机质心 /inex/com_state（chassis_link 系，+X 前 +Z 上）。
+# 保护逻辑：VR 遥操（f1_rokae_teleop）的 ComGuard + 控制器 WARN/STOP 处理，由点动服务端
+# gamepad_tcp_jog/tcp_frame_jog_node.py 执行；下面 enable ~ lock_margin_m 的含义和取值与
+# f1_rokae_teleop/f1_teleop/config/f1_teleop.yaml 的 com_guard 段一致（本文件优先，那边的不再读取）。
+#
+#   OK    正常
+#   WARN  质心越出 warn 盒：双臂点动只放行“目标构型的预测质心仍在锁定盒内”或明确往回收的方向；
+#         一键姿态运动中止；底盘禁止；腰部只允许下降
+#   STOP  质心越出 stop 盒 / com_state 超时：驱动平滑制动并闩锁，发一键姿态命令（回到安全姿态）后解除；
+#         底盘、腰部全部禁止
+#
+# 服务端把当前状态发到 state_topic，底盘（gamepad_get_send）和腰部（gamepad_waist_updown）触发器据此门控。
+# 修改后重启 gamepad_tcp_jog（以及用到 gate 段的 gamepad_get_send / gamepad_waist_updown）生效。
+# ============================================================
+
+enable: true
+topic: /inex/com_state
+# 2026-11-14 实测：双臂向前上方正常伸展（末端 x≈0.75, z≈0.6）质心 x 到 0.02~0.03；前向盒稍放宽 2 cm，
+# stop 前边 0.07 距前轮触地点仍有 5.8 cm（坡度 3° 2.0 + 模型 1.4 + 臂反力 1.2 ≈ 4.6）；WARN/STOP 期间底盘被禁，不计底盘减速。
+stop_min: [-0.25, -0.14, -1.0]
+stop_max: [ 0.120,  0.14,  1.0]   # 2026-11-19/20 双臂持 10 kg 箱实测放宽：距前轮触地点 0.128 仅 0.8 cm，平地/底盘禁用前提
+warn_min: [-0.22, -0.11, -1.0]
+warn_max: [ 0.030,  0.11,  1.0]
+timeout_ms: 200        # 无 valid 帧超过此时长 → STOP（fail-safe，与厂商 servoj_mass_guard 一致）
+hysteresis_m: 0.01     # 退出 WARN 需回到 warn 盒再内缩 1 cm
+hold_warn_sec: 0.3     # …且停留 0.3 s
+# 末端高度门：任一臂 TCP（/inex/tcp_pose，chassis_link 系）z 高于此值用上面的高位盒；双臂都低于（减回差）切到 low_zone 宽限盒
+# （低位搬运时质心本就靠下、翻倒风险小）。null = 不设门、始终用高位盒。已闩锁的 STOP 不受门影响；tcp_pose 超时按高位盒处理。
+tcp_z_gate_m: 1.30
+tcp_z_gate_hyst_m: 0.02
+tcp_topic: /inex/tcp_pose
+# 低位宽限盒（门关时生效）；删掉本段 = 门关时不做质心保护。注意抬臂过门瞬间若质心已在高位盒外会立即 WARN/STOP。
+low_zone:
+  stop_min: [-0.25, -0.14, -1.0]
+  stop_max: [ 0.120,  0.14,  1.0]
+  warn_min: [-0.22, -0.11, -1.0]
+  warn_max: [ 0.110,  0.11,  1.0]
+# WARN 中的“墙”：目标构型的预测质心（模型 + 冻结时标定的驱动偏置）最多越出 warn 盒这么深，再外就拒绝并重锚。
+# 质心位移 ≈ 手位移 × 臂质量占比(≈4%)：1 cm ≈ 手走 25 cm（实测“放行太多”），2 mm ≈ 5 cm。必须 < stop-warn 间距。
+lock_margin_m: 0.002
+
+# ── 以下为手柄项目新增 ──
+# 服务端发布的质心状态话题（std_msgs/String：OK / WARN / STOP / DISABLED）
+state_topic: /gamepad/com_guard_state
+
+# 底盘 / 腰部触发器的门控（com_state_gate.py）
+gate:
+  enable: true
+  stale_sec: 0.5              # 超过此时长没收到状态 = 状态未知（点动服务端没在运行）
+  # 状态未知时是否放行。false = 不放行：点动服务端没起来时底盘和腰部都不能动（没有质心保护就不运动）。
+  allow_when_unknown: false

@@ -1,0 +1,163 @@
+# ============================================================
+# 双臂末端(TCP)点动 ROS2 接口 + 手柄控制 配置 —— 珞石 F1
+# ============================================================
+# 接口：/motion_ctl/{left,right}_arm/tcp_jog (geometry_msgs/Twist)
+#   linear.x/y/z  = TCP 平移速度，单位 mm/s
+#   angular.x/y/z = 绕过 TCP 的轴的旋转速度，单位 度/s
+#   坐标系由 server.jog_frame 决定（默认 base = 整机 URDF 的 base_link）。
+#
+# tcp_frame_jog_node.py 是服务端：把该速度积分成末端目标位姿（base_link 系），用 VR 遥操
+#   （f1_rokae_teleop）的 Placo QP 逆解成关节角，经 ServoJ 规划器发到 /inex/servo_cmd。
+# gamepad_tcp_jog_publisher.py 是该接口的一个客户端：把手柄摇杆读数转成 Twist。
+# 修改后重启 start_tcp_jog.sh 生效。
+# ============================================================
+
+interface:
+  left:
+    jog_topic: "/motion_ctl/left_arm/tcp_jog"
+  right:
+    jog_topic: "/motion_ctl/right_arm/tcp_jog"
+
+qos_depth: 10
+
+# 超过该时长未收到新的 jog 指令，服务端视为该臂点动会话结束（客户端断线后不会继续运动）
+cmd_timeout_s: 0.3
+
+# ============================================================
+# 服务端（tcp_frame_jog_node.py）
+# ============================================================
+server:
+  # VR 遥操项目目录：Placo QP IK、iNex 双臂接口、质心保护都从这里导入；
+  # 机器人参数（URDF、关节限位、阻抗刚度、负载/持物、ServoJ 规划器限幅、IK 权重）读它的 f1_teleop.yaml。
+  # 环境变量 F1_ROKAE_TELEOP_DIR 或 --f1-dir 可覆盖。
+  f1_rokae_teleop_dir: "~/f1_rokae_teleop"
+  f1_config: ""                # 空 = <目录>/f1_teleop/config/f1_teleop.yaml
+
+  # 点动坐标系（Twist 的 linear/angular 在哪个坐标系下表达）：
+  #   base = 整机 URDF 的基坐标系 base_link（≡ iNex chassis_link：+X 前、+Y 左、+Z 上）。
+  #          平移沿 base_link 的轴；转动绕过 TCP、方向与 base_link 轴平行的轴（TCP 位置不动）。
+  #          腰/头关节按 /inex/joint_states 反馈写入模型，腰不在零位时方向仍是真机的 base_link。
+  #   tool = 末端（法兰）当前朝向（手臂前伸时法兰 +x 朝上、+y 朝机体右、+z 朝前）。
+  #          改成 tool 时下面客户端的 jog_axis_map 也要改（见该段注释）。
+  jog_frame: base
+
+  # 启动时是否把双臂 S 曲线运动到 f1_teleop.yaml 的 home_pose（VR 遥操的做法，时长 home_duration_sec）：
+  #   left [90, 90, -90, 90, 0, 0, 0] / right [-90, 90, 90, 90, 0, 0, 0]
+  # false = 启动时双臂不动，Placo/规划器对齐到当前反馈。
+  home_on_start: true
+
+  # 是否订阅 cyb 碰撞检测结果 /f1_safety/is_safe（VR 遥操的安全门）。true 时须先启动
+  # realtime_joint_safety_monitor.py，否则服务端启动失败。
+  collision_guard: false
+
+  # 对收到的 Twist 的限幅（不管哪个客户端发来）
+  max_speed_mm_s: 150.0
+  max_speed_deg_s: 60.0
+
+  # 末端目标最多领先 Placo 模型末端这么多。到关节限位/可达边界后 IK 跟不上，超过即暂停该方向的积分；
+  # 反向推摇杆时目标先退回这段领先量、末端才开始动（20 mm、60 mm/s 时约 0.3 s）。
+  # 须大于正常点动时的跟随误差（离线自检：60 mm/s 约 1.5 mm，30°/s 转动时 TCP 位置约 3 mm）。
+  max_target_lead_mm: 20.0
+  max_target_lead_deg: 8.0
+
+  # 末端目标位置限位框（URDF base_link 系 ≡ chassis_link，米；+X 前 +Y 左 +Z 上）。
+  # 每个轴 [下限, 上限]，null = 该侧不限；不写的轴不限。起步时已在框外的轴只允许不再往外走。
+  # 默认只设中线：左臂 TCP 不越到 y<0.03、右臂不越到 y>-0.03，防止双臂交叉互碰（碰撞门默认关）。
+  # 其余方向只靠关节限位 / 地面保护 / 质心保护，请按现场工作空间补充。
+  safety_box_m:
+    left_arm:
+      y: [0.03, null]
+    right_arm:
+      y: [null, -0.03]
+
+  # 一键姿态命令话题（std_msgs/Int32），姿态定义见 ../gamepad_pose_ctl/pose_targets.yaml
+  pose_topic: "/motion_ctl/whole_ctl"
+
+  # 对 f1_teleop.yaml 的按需覆盖（只对本服务端生效，嵌套结构同 f1_teleop.yaml），例如：
+  #   f1_overrides:
+  #     inex:
+  #       held_object: {left: null, right: null}     # 不夹箱时解除持物绑定
+  f1_overrides: {}
+
+# ============================================================
+# 以下仅供 gamepad_tcp_jog_publisher.py（手柄客户端）使用
+# ============================================================
+joystick:
+  # 接收器设备路径，可用通配符（序列号因接收器而异）。手柄关机/休眠时该路径不存在，客户端会等它出现；
+  # 匹配到多个时拒绝启用，请写成完整路径。
+  device_path: "/dev/input/by-id/usb-*GameSir*-joystick"
+  headless: true
+  device_name: ""
+  device_guid: ""
+  device_index: 0
+  poll_hz: 100.0
+
+# 死人开关：按住对应按钮才允许该手臂被点动（GAMESIR: LB=4, RB=5）。
+# 两臂填同一个键 = 该键同时使能双臂；当前只用 LB，双臂按下面 invert_per_arm 做镜像运动。
+# 改成 left 4 / right 5 则 LB 控左臂、RB 控右臂（此时把 invert_per_arm.left 清空成 {}，两臂方向就相同）。
+deadman:
+  left_button: 4
+  right_button: 4
+
+# 摇杆轴 index → 操作语义
+axis_mapping:
+  forward_back: 1      # 左摇杆 Y → 前后
+  left_right:   0      # 左摇杆 X → 左右
+  up_down:      4      # 右摇杆 Y → 上下
+  yaw:          3      # 右摇杆 X → 偏航
+
+# hat(D-pad)：按住死人开关时 hat 左右 → 横滚 roll、上下 → 俯仰 pitch（定速）。
+hat_index: 0
+
+# 摇杆读数取反。取反后的正方向约定：前 / 左 / 上 / 左转(yaw) / 向右滚(roll) / 抬头(pitch)。
+# pygame 的摇杆轴“上、左”为负，所以四个摇杆量都取反；hat“右、上”为正，不取反。
+# ⚠ 这组默认值按 Xbox 手柄的轴号约定推算，未在真机上逐项确认：首次使用请低速逐个方向试，方向反了改这里。
+invert:
+  forward_back: true
+  left_right:   true
+  up_down:      true
+  yaw:          true
+  roll:         false
+  pitch:        false
+
+# 按臂 invert 覆盖（可选）：只写需要与上面全局 invert 不同的字段。
+# 双臂镜像（关于 base_link 的 XZ 正中面）：一条臂的 左右平移、横滚、偏航 与另一条相反，前后/上下/俯仰相同。
+# 这里右臂按摇杆方向走、左臂取镜像（与天机版一致）：摇杆向左 = 双臂向内合拢，向右 = 向外张开。
+# 想让左臂按摇杆方向走，就把这三项挪到 right 下、left 留 {}。
+invert_per_arm:
+  left:
+    left_right: false
+    yaw:        false
+    roll:       true
+  right: {}
+
+# 操作语义 → 点动坐标系（server.jog_frame）的轴。forward/left/up 是平移，roll/pitch/yaw 是绕该轴的转动（右手定则）。
+# jog_frame: base（base_link：+X 前、+Y 左、+Z 上）：
+#   前 = +x，左 = +y，上 = +z；向右滚 = 绕 +x，抬头 = 绕 -y，左转 = 绕 +z。
+# jog_frame: tool（法兰系：手臂前伸时 +x 朝上、+y 朝右、+z 朝前）时改成：
+#   forward "+z"，left "-y"，up "+x"，roll "+z"，pitch "+y"，yaw "+x"。
+jog_axis_map:
+  forward: "+x"
+  left:    "+y"
+  up:      "+z"
+  roll:    "+x"
+  pitch:   "-y"
+  yaw:     "+z"
+
+# 摇杆死区：轴读数绝对值小于此值视为 0
+deadzone: 0.20
+
+# 主轴锁定：同一物理摇杆两轴中只保留幅度最大者 → 消除串扰
+axis_lock: true
+
+speed_mm_s:
+  forward_back: 60.0
+  left_right:   60.0
+  up_down:      60.0
+
+speed_deg_s:
+  yaw:   30.0
+  roll:  30.0
+  pitch: 30.0
+
+publish_hz_gamepad: 20.0

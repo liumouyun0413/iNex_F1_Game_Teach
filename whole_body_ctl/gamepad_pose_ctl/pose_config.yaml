@@ -1,0 +1,34 @@
+# ============================================================
+# gamepad_pose_ctl 触发器配置：手柄 A/B/X/Y → /motion_ctl/whole_ctl (Int32)
+# ============================================================
+# 命令码由点动服务端（gamepad_tcp_jog/tcp_frame_jog_node.py）里的姿态执行器消费，
+# 姿态定义见同目录 pose_targets.yaml。
+# 只读按键、不读摇杆 → 可与 gamepad_tcp_jog 同时运行不冲突。
+# 修改后重启 start_pose.sh 生效。
+
+# 目标话题（std_msgs/msg/Int32）
+topic: "/motion_ctl/whole_ctl"
+
+# QoS 队列深度
+qos_depth: 10
+
+# 按键边沿检测频率（Hz）
+poll_hz: 50.0
+
+# ── 手柄设备（与 tcp_jog 同一物理手柄）──
+joystick:
+  # Linux 固定设备路径（不随 USB 端口变化）；查询：ls -la /dev/input/by-id/ | grep joystick
+  device_path: "/dev/input/by-id/usb-_GameSir-Dongle_5F23F7A9-joystick"   # start_all.sh 会按本机接收器自动改写
+  headless: true
+  device_name: ""
+  device_guid: ""
+  device_index: 0
+
+# ── 按键 → 姿态命令码（Int32）──
+# GAMESIR SDL2: A=0, B=1, X=2, Y=3, LB=4, RB=5
+# 命令码对应 pose_targets.yaml 的 poses.<码>；未定义的码服务端会忽略并打印提示
+button_pose_map:
+  0: 1     # A → 姿态 1
+  1: 2     # B → 姿态 2
+  2: 3     # X → 姿态 3
+  3: 4     # Y → 姿态 4

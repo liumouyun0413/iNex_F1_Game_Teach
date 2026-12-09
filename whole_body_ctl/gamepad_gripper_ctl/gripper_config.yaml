@@ -1,0 +1,57 @@
+# ============================================================
+# gamepad_gripper_ctl 配置（双臂同步时间点动）—— 珞石 F1
+# ============================================================
+# LT 按住 → 双臂夹爪闭合；RT 按住 → 双臂夹爪张开；松开 → 立即停住，保持当前开口度。
+# 每次按下都从「实际夹爪状态反馈」为起点做增量 jog。
+#
+# 珞石 F1 的夹爪由 iNex 驱动内置组件消费 /motion_ctl/gripper/{left,right}
+# （control_msgs/GripperCommand），position = 开口度百分比：100 = 完全张开，0 = 完全闭合
+# （与天机版 0=张开/100=闭合 相反，见下面 open_position / close_position）。
+# 夹爪初始化（/inex/init_gripper）由点动服务端 gamepad_tcp_jog 启动时完成，须先启动它。
+#
+# 本节点只读 LT/RT 两根扳机轴，不读按键/摇杆，
+# 与 pose(A/B/X/Y)、tcp_jog(摇杆+LB) 可同手柄并存。
+# 修改后重启 start_gripper.sh 生效。
+
+# QoS 队列深度
+qos_depth: 10
+
+# 扳机采样 / 发送频率（Hz）
+poll_hz: 50.0
+
+# ── 手柄设备（与 pose / tcp_jog 同一物理手柄）──
+joystick:
+  # Linux 固定设备路径（不随 USB 端口变化）；查询：ls -la /dev/input/by-id/ | grep joystick
+  device_path: "/dev/input/by-id/usb-_GameSir-Dongle_5F23F7A9-joystick"   # start_all.sh 会按本机接收器自动改写
+  headless: true
+  device_name: ""
+  device_guid: ""
+  device_index: 0
+
+# ── 夹爪控制（LT=双臂闭合, RT=双臂张开，时间点动）──
+# 天机机器人上实测(GameSir "Generic X-Box pad", SDL2)：LT=axis 2, RT=axis 5，
+#   静止值 0.0、按下稳定 +1.0（数字量），故采用「按住时长×速率=位移」的时间点动方案。
+gripper:
+  enabled: true
+  left_axis: 2             # LT 轴 index（闭合命令）
+  right_axis: 5            # RT 轴 index（张开命令）
+
+  # 点动速率（开口度百分比/秒）。全行程 100：50 → 2 秒走完全程
+  jog_rate: 50.0
+
+  # 扳机按下/松开检测阈值（正向）
+  press_threshold: 0.08    # 轴值 > 此：视为按下
+  release_threshold: 0.03  # 轴值 < 此：视为松开
+
+  # 发送死区：jog 期间计算出的 position 与上次发送值差 > 此才发布
+  send_deadband: 1.5
+
+  max_effort: 15.0         # GripperCommand.max_effort（与 f1_teleop.yaml teleop.gripper.max_effort 一致）
+  open_position: 100.0     # 完全张开
+  close_position: 0.0      # 完全闭合
+
+  left_topic: "/motion_ctl/gripper/left"
+  right_topic: "/motion_ctl/gripper/right"
+  # 反馈话题（sensor_msgs/JointState，position[0] = 开口度百分比）：每次按下时以实测值为 jog 起点
+  left_state_topic: "/motion_ctl/gripper/left/state"
+  right_state_topic: "/motion_ctl/gripper/right/state"

@@ -1,0 +1,37 @@
+# ============================================================
+# 一键姿态定义（珞石 F1，双臂 14 关节）
+# ============================================================
+# 由点动服务端进程执行（gamepad_pose_ctl/pose_executor.py）：收到 /motion_ctl/whole_ctl 的命令码后，
+# 从真机当前反馈 S 曲线运动到对应姿态；运动期间点动挂起，每一步检查质心保护，越界即刹停。
+# 手动触发（不用手柄）：ros2 topic pub --once /motion_ctl/whole_ctl std_msgs/msg/Int32 '{data: 1}'
+#
+# 关节角单位：度，驱动坐标（与 /inex/servo_cmd、f1_teleop.yaml 的 home_pose 相同），left/right 各 7 个。
+# 天机版 whole_body_config.ini 里的角度是天机臂的关节坐标，不能照搬到珞石臂。
+# 只动双臂：头部不控制；腰部用 hat 上下（gamepad_waist_updown）。
+# 修改后重启 start_tcp_jog.sh 生效。
+# ============================================================
+
+# 关节最大速度（度/秒）：按最大关节行程定运动时长（S 曲线峰值速度不超过此值）
+max_joint_speed_deg_s: 30.0
+# 运动时长下限（秒）
+min_duration_sec: 2.0
+# 插值发布频率（Hz）
+rate_hz: 50.0
+# 起步时质心已在 OK 区外（WARN，或 STOP 闩锁后用姿态回收）：运动中质心到 warn 盒的距离
+# 比起步时再变差超过此值（米）就中止。起步在 OK 区内时，一进 WARN 即中止。
+com_worsen_tol_m: 0.005
+
+poses:
+  # 姿态 1（A 键）：复位位姿，与 VR 遥操 X+Y 复位、f1_teleop.yaml 的 reset_pose 相同
+  1:
+    description: 复位位姿
+    left:  [ 90.0, 90.0, -90.0, 90.0, 0.0, 0.0, 0.0]
+    right: [-90.0, 90.0,  90.0, 90.0, 0.0, 0.0, 0.0]
+
+  # 姿态 2~4（B / X / Y 键）尚未定义：需要在真机上把双臂点动到位后记录关节角再填。
+  # 记录当前关节角（度，左 7 + 右 7），点动服务端运行时持续发布最近一帧双臂指令角度：
+  #   ros2 topic echo --once /lead/joint_states      # position 的前 14 个即 左7+右7
+  # 2:
+  #   description: 例：装箱位
+  #   left:  [ ... 7 个 ... ]
+  #   right: [ ... 7 个 ... ]

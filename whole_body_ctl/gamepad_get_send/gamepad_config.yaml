@@ -1,0 +1,242 @@
+# ============================================================
+# 手柄全量数据重映射发布配置
+# ============================================================
+#
+# 本文件定义了 gamepad_get_send 模块的：
+#   - 按钮/Hat → /motion_ctl/whole_ctl (std_msgs/Int32)
+#   - 左右摇杆 → /move/ManualMoveCmd (geometry_msgs/TwistStamped)
+#   - 手柄读取参数（设备索引 / 轮询频率 / 退出键）
+#
+# 修改后重启 run_gamepad_get_send.py 即可生效。
+# ============================================================
+
+
+# ─────────────────────────────────────────────────────────────
+# ROS2 发布器参数
+# ─────────────────────────────────────────────────────────────
+publisher:
+  # 是否启用“全量输入→Int32”转发（按键/轴/hat → /motion_ctl/whole_ctl）。
+  # false = 本节点只做底盘速度(Twist)，不再向 whole_ctl 发任何 Int32。
+  #   ⚠ 与 gamepad_pose_ctl（A/B/X→whole_ctl）共用同一话题，若两边都发会双发布者
+  #     冲突、且摇杆一动就刷 101-110 码；生产环境由 pose_ctl 独占 whole_ctl，故此处禁用。
+  enabled: false
+
+  # 目标话题（std_msgs/msg/Int32）
+  topic: "/motion_ctl/whole_ctl"
+
+  # 定时发布频率（Hz）：主循环按此频率将当前命令码持续发布
+  publish_hz: 50.0
+
+  # 命令码变化时是否立即发布（除定时外的额外触发）
+  publish_on_change: true
+
+  # QoS 队列深度
+  qos_depth: 10
+
+
+# ─────────────────────────────────────────────────────────────
+# 手柄读取参数
+# ─────────────────────────────────────────────────────────────
+joystick:
+  # ═══════════════════════════════════════════════════════════════
+  # 【机器人部署推荐】通过 Linux 固定设备路径直接指定手柄
+  # ═══════════════════════════════════════════════════════════════
+  # device_path: Linux /dev/input/by-id/ 下的固定路径
+  #   该路径不随 USB 端口变化，适合机器人/无头环境部署。
+  #   查询方式：ls -la /dev/input/by-id/ | grep joystick
+  #   示例输出：usb-_GameSir-Dongle_5F6FE50F-event-joystick -> ../event6
+  #   取 event-joystick 那行对应的路径即可。
+  #
+  # 留空 / null 表示不启用，走下面的 name/guid/index 匹配。
+  device_path: "/dev/input/by-id/usb-_GameSir-Dongle_5F23F7A9-joystick"
+
+  # headless: 是否运行在无显示器环境（机器人/服务器/SSH 远程）
+  #   设为 true 时自动设置 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+  #   本机有显示器时设为 false
+  headless: true
+
+  # ─── 固定手柄匹配（device_path 为空时才用） ───
+  # 匹配优先级：device_guid（精确） > device_name（子串, 忽略大小写） > device_index
+  # 前两项留空 / null 表示不启用。
+  #
+  # device_name : pygame 报告的手柄产品名子串，例如 "GameSir-T4"、"Xbox"
+  # device_guid : SDL2 GUID（形如 "030000005e0400008e02000010010000"），最稳，跨端口/主机一致
+  #
+  # 查询方式：启动一次程序，日志里会打印所有已连接手柄的 name / guid，
+  #   形如：[GamepadReader] 枚举 #0 name='GameSir-T4' guid='030000...'
+  # 复制过来填到下面即可。
+  device_name: ""
+  device_guid: ""
+
+  # 兜底：当 device_path / device_name / device_guid 都未匹配到时，使用此索引
+  # （多手柄时通过此项选择，0 = 第一个）
+  device_index: 0
+
+  # 按键 / 轴 / Hat 轮询频率（Hz）
+  poll_hz: 100.0
+
+  # 退出按键 index（-1 = 禁用，仅能 Ctrl+C 退出）
+  # GAMESIR 常见：Y=3, Back=6, Start=7
+  exit_button: -1
+
+
+# ─────────────────────────────────────────────────────────────
+# 重映射策略
+# ─────────────────────────────────────────────────────────────
+remap:
+  # 未激活任何输入时输出的默认命令码
+  idle_code: 0
+
+  # 优先级：数值越大优先级越高
+  # 当多类输入同时激活，按 button > hat > axis 选择
+  priority:
+    button: 3
+    hat:    2
+    axis:   1
+
+  # 摇杆轴阈值（|value| >= threshold 才算激活）
+  axis_threshold: 0.5
+
+
+# ─────────────────────────────────────────────────────────────
+# 按钮映射：按钮 index → Int32 命令码
+# ─────────────────────────────────────────────────────────────
+# GAMESIR SDL2 常见布局：
+#   A=0, B=1, X=2, Y=3, LB=4, RB=5, Back=6, Start=7,
+#   LStick=8, RStick=9
+# 若手柄为 XInput 或其他模式，编号可能不同。
+# 运行时按下未映射按钮会在终端打印其 index，方便你补充此处。
+button_map:
+  0: 1     # A → 命令码 1
+  1: 2     # B → 命令码 2
+  2: 3     # X → 命令码 3
+  3: 4     # Y → 命令码 4
+  4: 5     # LB → 命令码 5
+  5: 6     # RB → 命令码 6
+  6: 7     # Back → 命令码 7
+  7: 8     # Start → 命令码 8
+  8: 9     # LStick → 命令码 9
+  9: 10    # RStick → 命令码 10
+
+
+# ─────────────────────────────────────────────────────────────
+# 摇杆轴映射：轴 index → 正/负方向 → Int32 命令码
+# ─────────────────────────────────────────────────────────────
+# 注意 pygame 摇杆 Y 轴方向：上=-1.0，下=+1.0
+#
+# rest （可选，默认 0.0）：轴静止时的基准值。
+#   激活判定 = |val − rest| ≥ axis_threshold，方向 = sign(val − rest)
+#   多数 Linux/SDL2 手柄 LT/RT 扳机静止为 -1.0，必须写 rest: -1.0，
+#   否则 |-1| ≥ 0.5 会被误判为 negative 方向持续激活
+#   （典型现象：空转时一直输出某个固定 code）。
+#
+# deadzone（可选，默认取全局 axis_threshold）：本轴专用阈值。
+#
+# ⚠ 不同手柄 axis 序号会不一样（XInput vs DInput vs SDL2），
+#   启动时终端会每秒打印 [JoyData] 全量数据，
+#   请先看轴 idle 时到底是 0 还是 -1，再反向调整这里的 axis index / rest。
+axis_map:
+  0:          # 左摇杆 X
+    rest: 0.0
+    negative: 101   # 向左
+    positive: 102   # 向右
+  1:          # 左摇杆 Y
+    rest: 0.0
+    negative: 103   # 向上
+    positive: 104   # 向下
+  2:          # 很多 Linux/SDL2 手柄这里是 LT 扳机（静止 -1.0），
+              # 若你手柄实际是“右摇杆 X”请把 rest 改回 0.0
+    # rest: -1.0      # ⭐ 避免空转时一直触发 negative（即“持续输出 105”）
+    rest: -0.0
+    positive: 105   # LT 拉下才启动
+    # negative:      ← 扳机无“反向”启动，不映射
+  3:          # 右摇杆 X
+    rest: 0.0
+    negative: 106
+    positive: 107
+  4:          # 右摇杆 Y
+    rest: 0.0
+    negative: 108
+    positive: 109
+  5:          # RT 扳机（静止 -1.0）
+    rest: -0.0
+    positive: 110
+
+
+# ─────────────────────────────────────────────────────────────
+# D-pad / Hat 映射：hat index → 方向 → Int32 命令码
+# ─────────────────────────────────────────────────────────────
+# pygame Hat 返回 (dx, dy)：
+#   up=(0,1), down=(0,-1), left=(-1,0), right=(1,0)
+#   斜向组合 up_right/up_left/down_right/down_left（可选）
+hat_map:
+  0:
+    up:         201
+    down:       202
+    left:       203
+    right:      204
+    up_left:    205
+    up_right:   206
+    down_left:  207
+    down_right: 208
+
+
+# ──────────────────────────────────────────────────────────────
+# 速度命令发布器（左右摇杆 → geometry_msgs/TwistStamped）
+# ──────────────────────────────────────────────────────────────
+# 摇杆原始轴值 (-1.0 ~ +1.0) 乘以 scale 系数后填入 TwistStamped 对应字段。
+# 发布频率与主循环 PUB_HZ 一致（默认 50Hz，与 ROS CLI -r 50 等价）。
+#
+# axis_mapping : 哪根轴 -> Twist 的哪个字段
+# scale        : 每个 Twist 字段的最大放大值（即摇杆推满时的输出值）
+# invert       : 是否取反（常用于 pygame Y轴上=-1，而前进应为正）
+# deadzone     : 小于此值的轴输入视为 0（避免空转漂移）
+twist_publisher:
+  # ROS2 话题
+  topic: "/move/ManualMoveCmd"
+  frame_id: "base_link"
+  qos_depth: 10
+
+  # 是否仅在数值变化时发布：
+  #   false（默认，推荐）= 按主循环 PUB_HZ 持续发布，形成连续速度指令流。
+  #     底盘控制器普遍带“指令超时看门狗”，必须持续收到 cmd_vel 才会持续运动；
+  #     若改为变化驱动，摇杆稳住不动时会断流，底盘会立即停车。
+  #   true = 变化驱动，仅在摇杆计算值变化时发布（不适合底盘速度控制）。
+  publish_on_change: false
+
+  # 摇杆死区（|val| < deadzone 则输出 0）
+  deadzone: 0.08
+
+  # 底盘/手臂摇杆互斥门控：按住列表中任一按键（GAMESIR: LB=4, RB=5，即 tcp_jog
+  # 的左右臂死人开关）时，底盘速度强制发零 —— 摇杆交给 tcp_jog 点动手臂；
+  # 两个键都抬起时摇杆才走底盘。这样底盘与手臂共用双摇杆也不会同时动。
+  # 设为空列表 [] 则不门控（底盘始终跟随摇杆，会与 tcp_jog 抢摇杆）。
+  gate_buttons: [4, 5]
+
+  # 比例放大系数（摇杆推满时对应的速度值）
+  scale:
+    linear_x:  0.3    # m/s   前进 / 后退
+    linear_y:  -0.3    # m/s   左移 / 右移
+    linear_z:  0.0
+    angular_x: 0.0
+    angular_y: 0.0
+    angular_z: -0.5    # rad/s 左转 / 右转
+
+  # 轴映射：将哪根 axis index 填入 Twist 的哪个字段
+  # 值 = pygame axis index；不需要的字段设为 -1 即禁用
+  axis_mapping:
+    linear_x:  1      # 左摇杆 Y → 前后
+    linear_y:  0      # 左摇杆 X → 左右平移
+    linear_z:  -1     # 禁用
+    angular_x: -1
+    angular_y: -1
+    angular_z: 3      # 右摇杆 X → 转向
+
+  # 取反：pygame Y轴 上=-1 / 下=+1，而前进应为正，故 linear_x 需 invert
+  invert:
+    linear_x:  true
+    linear_y:  false
+    linear_z:  false
+    angular_x: false
+    angular_y: false
+    angular_z: false

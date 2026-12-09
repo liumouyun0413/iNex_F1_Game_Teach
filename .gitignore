@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+log/
+*.log
+*.pid
+.env
+*.env
+*.bak*
+*.before_*
